@@ -26,8 +26,9 @@ def load_prompt(name: str) -> str:
 
 def run_task(
     prompt_name: str,
-    build_user_message: Callable[[str], str],
+    build_user_message: Callable[[str, argparse.Namespace], str],
     argv: list[str] | None = None,
+    add_arguments: Callable[[argparse.ArgumentParser], None] | None = None,
 ) -> None:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -35,13 +36,16 @@ def run_task(
 
     parser = _ArgumentParser(prog=prompt_name, description=f"{prompt_name}: 读取一个文本文件并流式输出结果")
     parser.add_argument("path", help="输入文件路径（UTF-8 文本）")
+    if add_arguments is not None:
+        add_arguments(parser)  # task-specific options, e.g. --to
+    # Option values (choices=...) are validated here, before any file read or API call.
     args = parser.parse_args(argv)
 
     wrote_output = False
     try:
         text = _read_input(Path(args.path))
         system = load_prompt(prompt_name)
-        user = build_user_message(text)
+        user = build_user_message(text, args)
         config = load_config()
         client = make_client(config)
         for piece in stream_text(system, user, model=config.model, client=client):

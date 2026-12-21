@@ -62,6 +62,10 @@ def stream_text(
                         yield event.delta
                     elif event.type in ("error", "response.failed"):
                         raise _StreamEventError(_event_error_message(event))
+                    elif event.type == "response.incomplete":
+                        # Not retried: the same input would hit the same limit or filter.
+                        # LLMError is not an API error, so the except below re-raises it.
+                        raise LLMError(_incomplete_message(event), EXIT_INCOMPLETE)
             return
         except Exception as e:
             reason, retryable = _classify(e)
@@ -117,6 +121,16 @@ def _event_error_message(event) -> str:
         return getattr(event, "message", None) or "未知错误"
     error = getattr(getattr(event, "response", None), "error", None)
     return getattr(error, "message", None) or "response.failed"
+
+
+def _incomplete_message(event) -> str:
+    details = getattr(getattr(event, "response", None), "incomplete_details", None)
+    reason = getattr(details, "reason", None)
+    if reason == "max_output_tokens":
+        return "输出不完整：已达到模型单次输出长度上限，以上内容被截断。"
+    if reason == "content_filter":
+        return "输出不完整：内容被服务端内容过滤中断。"
+    return f"输出不完整（原因：{reason or '未知'}）。"
 
 
 def compute_delay(e: Exception, attempt: int) -> float:

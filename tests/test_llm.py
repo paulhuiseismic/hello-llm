@@ -216,3 +216,41 @@ def test_retry_status_goes_to_stderr_not_stdout(capsys):
     assert len(lines) == 2
     assert "429" in lines[0] and "3.0s" in lines[0] and "(1/4)" in lines[0]
     assert "(2/4)" in lines[1]
+
+
+# ---------- response.incomplete ----------
+
+def incomplete(reason):
+    details = SimpleNamespace(reason=reason) if reason else None
+    return SimpleNamespace(type="response.incomplete", response=SimpleNamespace(incomplete_details=details))
+
+
+def test_incomplete_after_output_keeps_text_exit_code_4():
+    client = FakeClient([delta("part"), incomplete("max_output_tokens")], [delta("never")])
+    received = []
+    with pytest.raises(LLMError) as exc:
+        for piece in stream_text("sys", "user", model="m", client=client, sleep=FakeSleep()):
+            received.append(piece)
+    assert exc.value.exit_code == 4
+    assert "长度上限" in exc.value.message
+    assert received == ["part"]
+    assert len(client.calls) == 1
+
+
+def test_incomplete_content_filter_exit_code_4():
+    client = FakeClient([delta("x"), incomplete("content_filter")])
+    with pytest.raises(LLMError) as exc:
+        run(client)
+    assert exc.value.exit_code == 4
+    assert "内容过滤" in exc.value.message
+
+
+def test_incomplete_before_any_output_is_not_retried():
+    sleep = FakeSleep()
+    client = FakeClient([CREATED, incomplete(None)], [delta("never")])
+    with pytest.raises(LLMError) as exc:
+        run(client, sleep)
+    assert exc.value.exit_code == 4
+    assert "输出不完整" in exc.value.message
+    assert len(client.calls) == 1
+    assert sleep.calls == []

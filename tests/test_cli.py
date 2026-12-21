@@ -5,8 +5,12 @@ from hello_llm.config import Config
 from hello_llm.llm import LLMError
 
 
-def wrap(text):
+def wrap(text, args):
     return f"<x>{text}</x>"
+
+
+def add_lang(parser):
+    parser.add_argument("--lang", choices=["aa", "bb"], default=None)
 
 
 @pytest.fixture
@@ -32,9 +36,9 @@ def fakes(monkeypatch):
     return state
 
 
-def run(argv):
+def run(argv, build=wrap, add_arguments=None):
     with pytest.raises(SystemExit) as exc:
-        cli.run_task("demo", wrap, argv)
+        cli.run_task("demo", build, argv, add_arguments=add_arguments)
         raise SystemExit(0)
     return exc.value.code
 
@@ -137,3 +141,47 @@ def test_keyboard_interrupt_exits_130_without_traceback(fakes, article, capsys):
     fakes["error"] = KeyboardInterrupt()
     assert run([str(article)]) == 130
     assert "Traceback" not in capsys.readouterr().err
+
+
+# ---------- task options (add_arguments) ----------
+
+def test_declared_option_reaches_build_user_message(fakes, article):
+    seen = {}
+
+    def build(text, args):
+        seen["lang"] = args.lang
+        return f"<x>{text}</x>"
+
+    assert run([str(article), "--lang", "bb"], build=build, add_arguments=add_lang) == 0
+    assert seen == {"lang": "bb"}
+
+
+def test_option_default_when_not_given(fakes, article):
+    seen = {}
+
+    def build(text, args):
+        seen["lang"] = args.lang
+        return "msg"
+
+    assert run([str(article)], build=build, add_arguments=add_lang) == 0
+    assert seen == {"lang": None}
+
+
+def test_invalid_choice_exits_1_before_any_work(fakes, tmp_path, capsys):
+    # The file does not even exist: option validation must happen first.
+    assert run([str(tmp_path / "missing.md"), "--lang", "zz"], add_arguments=add_lang) == 1
+    err = capsys.readouterr().err
+    assert "'aa'" in err and "'bb'" in err
+    assert "文件不存在" not in err
+    assert fakes["calls"] == []
+
+
+def test_undeclared_option_exits_1(fakes, article):
+    assert run([str(article), "--lang", "aa"]) == 1
+    assert fakes["calls"] == []
+
+
+def test_help_exits_0_and_lists_options(fakes, capsys):
+    assert run(["--help"], add_arguments=add_lang) == 0
+    out = capsys.readouterr().out
+    assert "path" in out and "--lang" in out and "aa" in out
