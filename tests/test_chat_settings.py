@@ -10,7 +10,7 @@ def write(tmp_path, text):
 
 def test_defaults_without_file(tmp_path):
     s = load_settings(tmp_path)
-    assert (s.window_turns, s.summary_batch, s.max_message_chars) == (3, 3, 32000)
+    assert (s.window_turns, s.summary_batch, s.summary_max_chars, s.max_message_chars) == (3, 3, 3000, 32000)
     assert s.pricing == {}
 
 
@@ -24,11 +24,11 @@ def test_partial_config_keeps_other_defaults(tmp_path):
 def test_full_config(tmp_path):
     write(
         tmp_path,
-        '[context]\nwindow_turns = 4\nsummary_batch = 2\n'
+        '[context]\nwindow_turns = 4\nsummary_batch = 2\nsummary_max_chars = 1500\n'
         '[pricing."gpt-x"]\ninput = 2.0\ncached_input = 0.5\noutput = 8\n',
     )
     s = load_settings(tmp_path)
-    assert (s.window_turns, s.summary_batch) == (4, 2)
+    assert (s.window_turns, s.summary_batch, s.summary_max_chars) == (4, 2, 1500)
     assert s.pricing == {"gpt-x": Price(input=2.0, cached_input=0.5, output=8.0)}
 
 
@@ -37,6 +37,7 @@ def test_full_config(tmp_path):
     [
         "[context]\nwindow_turns = 0\n",
         "[context]\nsummary_batch = 1.5\n",
+        "[context]\nsummary_max_chars = 0\n",
         "[limits]\nmax_message_chars = -1\n",
         "[limits]\nmax_message_chars = true\n",
         "context = 3\n",
@@ -44,7 +45,7 @@ def test_full_config(tmp_path):
         '[pricing."m"]\ninput = -1\noutput = 1\n',
         "not toml at all [",
     ],
-    ids=["window-0", "batch-float", "limit-negative", "limit-bool", "section-not-table",
+    ids=["window-0", "batch-float", "summary-chars-0", "limit-negative", "limit-bool", "section-not-table",
          "price-missing-output", "price-negative", "bad-toml"],
 )
 def test_invalid_config_exits_1(tmp_path, text):

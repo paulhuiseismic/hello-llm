@@ -1,8 +1,10 @@
-# Settings for `uv run chat`. Every key is optional; the values below are the defaults.
+# Settings for `uv run chat`. Every key is optional; the [context] and [limits] values below
+# are the defaults.
 
 [context]
 window_turns = 3     # most recent turns always sent verbatim
 summary_batch = 3    # older turns are folded into the summary this many at a time
+summary_max_chars = 3000   # length limit for the rolling summary, written into the summary prompt
 
 [limits]
 max_message_chars = 32000   # longest user message accepted, in characters
@@ -10,8 +12,11 @@ max_message_chars = 32000   # longest user message accepted, in characters
 # Prices in US dollars per million tokens, keyed by the MODEL value in .env
 # (on Azure this is the deployment name). Without a price, cost is recorded as unknown.
 # cached_input is optional and defaults to input.
-#
-# [pricing."your-deployment-name"]
-# input = 2.0
-# cached_input = 0.5
-# output = 8.0
+
+# Azure Global Standard list price, December 2026 (third-party price tables; check the
+# Azure pricing page). Data Zone / regional deployments cost about 10-20% more, and
+# requests over 272K input tokens use a higher long-context rate that is not modelled here.
+[pricing."gpt-6.2-astra"]
+input = 8.0
+cached_input = 0.4
+output = 40.0

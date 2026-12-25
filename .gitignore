@@ -19,3 +19,5 @@ wheels/
 .claude/
 openspec/
 data/
+chat_output/
+

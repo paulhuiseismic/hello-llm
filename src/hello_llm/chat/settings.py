@@ -1,4 +1,4 @@
-"""Chat settings from chat.toml (context window, summary batch, message limit, prices) and paths."""
+"""Chat settings from chat.toml (context window, summary batch and size, message limit, prices) and paths."""
 
 import tomllib
 from dataclasses import dataclass, field
@@ -10,6 +10,7 @@ EXIT_CONFIG_ERROR = 1
 
 DEFAULT_WINDOW_TURNS = 3
 DEFAULT_SUMMARY_BATCH = 3
+DEFAULT_SUMMARY_MAX_CHARS = 3000
 DEFAULT_MAX_MESSAGE_CHARS = 32000
 
 
@@ -26,6 +27,7 @@ class Price:
 class ChatSettings:
     window_turns: int = DEFAULT_WINDOW_TURNS
     summary_batch: int = DEFAULT_SUMMARY_BATCH
+    summary_max_chars: int = DEFAULT_SUMMARY_MAX_CHARS
     max_message_chars: int = DEFAULT_MAX_MESSAGE_CHARS
     pricing: dict[str, Price] = field(default_factory=dict)
 
@@ -64,6 +66,7 @@ def load_settings(root: Path) -> ChatSettings:
     return ChatSettings(
         window_turns=_positive_int(context, "window_turns", DEFAULT_WINDOW_TURNS, "context"),
         summary_batch=_positive_int(context, "summary_batch", DEFAULT_SUMMARY_BATCH, "context"),
+        summary_max_chars=_positive_int(context, "summary_max_chars", DEFAULT_SUMMARY_MAX_CHARS, "context"),
         max_message_chars=_positive_int(limits, "max_message_chars", DEFAULT_MAX_MESSAGE_CHARS, "limits"),
         pricing=_pricing(_table(data, "pricing")),
     )

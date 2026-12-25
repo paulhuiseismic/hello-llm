@@ -237,6 +237,19 @@ def chat_with_turns(db, n, *extra_script, **settings):
     return chat, client, warnings
 
 
+def test_summary_length_comes_from_settings(db):
+    chat, client, _ = chat_with_turns(db, 6, reply("- 要点"))
+    chat.settings = ChatSettings(summary_max_chars=1200)
+    core.summarize_if_due(chat)
+    assert "不超过 1200 字" in client.calls[-1]["instructions"]
+
+
+def test_summary_prompt_keeps_facts_first_when_space_runs_out():
+    prompt = load_prompt("chat_summary")
+    assert "{max_chars}" in prompt
+    assert prompt.index("始终保留") < prompt.index("尚未解决的问题：保留") < prompt.index("较早的话题")
+
+
 def test_not_due_at_turn_5(db):
     chat, client, _ = chat_with_turns(db, 5)
     assert not core.summary_due(chat)
@@ -248,7 +261,8 @@ def test_due_at_turn_6_compresses_turns_1_to_3(db):
     chat, client, _ = chat_with_turns(db, 6, reply("- 第1到3轮的要点", completed(300, 80, response_id="resp_sum")))
     assert core.summarize_if_due(chat) is True
     call = client.calls[-1]
-    assert call["instructions"] == load_prompt("chat_summary")
+    assert call["instructions"] == core.summary_instructions(3000)
+    assert "不超过 3000 字" in call["instructions"] and "{max_chars}" not in call["instructions"]
     assert "<previous_summary>\n（无）\n</previous_summary>" in call["input"]
     for i in (1, 2, 3):
         assert f'<turn n="{i}">\n<user>\nq{i}\n</user>\n<assistant>\na{i}\n</assistant>\n</turn>' in call["input"]

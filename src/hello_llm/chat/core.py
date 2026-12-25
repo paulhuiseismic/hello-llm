@@ -118,6 +118,11 @@ def send_turn(
 
 # ---------- rolling summary ----------
 
+def summary_instructions(max_chars: int) -> str:
+    # str.replace, not str.format: the prompt may contain other braces.
+    return load_prompt("chat_summary").replace("{max_chars}", str(max_chars))
+
+
 def summary_due(chat: Chat) -> bool:
     """True when the turns outside the window that are not yet summarized fill one batch."""
     turns = store.count_turns(chat.conn, chat.session.id)
@@ -158,7 +163,7 @@ def summarize_if_due(chat: Chat) -> bool:
     try:
         text = "".join(
             stream_text(
-                load_prompt("chat_summary"),
+                summary_instructions(chat.settings.summary_max_chars),
                 render_turns(session.summary, messages),
                 model=chat.model,
                 client=chat.client,

@@ -147,6 +147,11 @@ right after a reply has finished (stderr shows `（正在整理上下文…）`)
 the summary plus every turn after it — between 3 and 5 turns verbatim. The database always keeps the
 full text; the window only decides what is sent. Both numbers are configurable in `chat.toml`.
 
+The summary has a fixed length limit (`summary_max_chars`, default 3000 characters), so the longer a
+session runs, the less room each old turn gets in it. When space runs out the summary keeps your
+facts (names, numbers, identifiers) and preferences first, then open questions and recent topics;
+older topics are reduced to their conclusions. Raise the limit for long sessions.
+
 ### Errors and interruptions
 
 - An API error (401, retries exhausted, content filter, broken stream, ...) prints the same message as
@@ -202,7 +207,7 @@ system_prompt = """
 - Names may contain only lowercase letters, digits and `-` (1–32 characters). A file with an invalid
   name, invalid TOML, or a missing, empty or too long field is skipped with a warning on stderr; the
   other personas still load. An invalid `personas/assistant.toml` falls back to the built-in one.
-- The repository ships `personas/coder.toml` as an example.
+- The repository ships `personas/coder.toml` as examples.
 
 ### chat.toml
 
@@ -212,6 +217,7 @@ Optional settings in the project root; every key falls back to the default shown
 [context]
 window_turns = 3            # most recent turns always sent verbatim
 summary_batch = 3           # older turns are folded into the summary this many at a time
+summary_max_chars = 3000    # length limit for the rolling summary, in characters
 
 [limits]
 max_message_chars = 32000   # longest user message accepted, in characters
@@ -222,7 +228,7 @@ cached_input = 0.5          # optional, defaults to input
 output = 8.0
 ```
 
-The three counts must be positive integers and prices non-negative numbers; otherwise `chat` exits
+The four counts must be positive integers and prices non-negative numbers; otherwise `chat` exits
 with code 1 before calling the API. Without a price for the current model, token counts are still
 recorded but the cost is unknown. Costs are saved when each call is recorded, so later price changes
 do not alter past costs.
