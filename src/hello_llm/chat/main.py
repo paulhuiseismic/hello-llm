@@ -42,7 +42,10 @@ def main(argv: list[str] | None = None, input_fn: Callable[[str], str] = input) 
     chat = _start(args)
     if chat is None:  # --list
         return
-    _loop(chat, input_fn)
+    try:
+        _loop(chat, input_fn)
+    finally:
+        _discard_if_empty(chat)
 
 
 # ---------- start-up ----------
@@ -51,12 +54,15 @@ def _parse_args(argv: list[str] | None):
     parser = _ArgumentParser(prog="chat", description="chat: 命令行多 persona 聊天机器人")
     parser.add_argument("--persona", help=f"新会话使用的 persona（默认 {DEFAULT_PERSONA}）")
     parser.add_argument("--resume", metavar="ID", help="恢复一个会话：完整标识或至少 8 位前缀")
+    parser.add_argument("-c", "--continue", dest="continue_", action="store_true", help="继续最近的一个会话")
     parser.add_argument("--list", action="store_true", help="列出最近的会话后退出")
     args = parser.parse_args(argv)
-    if args.list and (args.persona or args.resume):
-        parser.error("--list 不能与 --persona 或 --resume 同时使用")
-    if args.resume and args.persona:
-        parser.error("--resume 不能与 --persona 同时使用（恢复后可以用 /switch 切换 persona）")
+    if args.list and (args.persona or args.resume or args.continue_):
+        parser.error("--list 不能与 --persona、--resume 或 --continue 同时使用")
+    if args.continue_ and args.resume:
+        parser.error("--continue 不能与 --resume 同时使用")
+    if (args.resume or args.continue_) and args.persona:
+        parser.error("--resume 和 --continue 不能与 --persona 同时使用（恢复后可以用 /switch 切换 persona）")
     return args
 
 
@@ -82,6 +88,12 @@ def _start(args) -> core.Chat | None:
         session = None
         if args.resume:
             session = store.find_session(conn, user_id, args.resume)
+        elif args.continue_:
+            recent = store.list_sessions(conn, user_id)
+            if not recent:
+                raise store.SessionLookupError("暂无可以继续的会话，直接运行 uv run chat 开始新会话。")
+            session = recent[0]
+        if session is not None:
             if session.persona not in personas:
                 _warn(f"会话的 persona「{session.persona}」已不可用，改用 {DEFAULT_PERSONA}。")
                 store.update_persona(conn, session, DEFAULT_PERSONA)
@@ -101,7 +113,7 @@ def _start(args) -> core.Chat | None:
         conn=conn, client=client, model=config.model, settings=settings,
         personas=personas, session=session, warn=_warn,
     )
-    if args.resume:
+    if args.resume or args.continue_:
         _print_recent(chat)
     print(
         f"会话 {session.short_id} · persona：{session.persona} · 输入 /help 查看命令，/exit 退出",
@@ -142,6 +154,14 @@ def _reply_prompt(display_name: str) -> str:
 
 def _local_time(utc_text: str) -> str:
     return datetime.fromisoformat(utc_text).astimezone().strftime("%Y-%m-%d %H:%M")
+
+
+def _discard_if_empty(chat: core.Chat) -> None:
+    """A session without a single saved turn is not kept, so `--list` is not filled with empty ones."""
+    try:
+        store.delete_session_if_empty(chat.conn, chat.session)
+    except sqlite3.Error as e:
+        _warn(f"未能清理空会话（{e}）")
 
 
 def _warn(message: str) -> None:

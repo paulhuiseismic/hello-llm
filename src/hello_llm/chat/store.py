@@ -183,10 +183,27 @@ def find_session(conn: sqlite3.Connection, user_id: int, ident: str) -> Session:
 
 
 def list_sessions(conn: sqlite3.Connection, user_id: int) -> list[Session]:
+    """Sessions with at least one saved turn, most recent first. Empty sessions (left behind
+    when the process was killed before it could delete them) are not listed."""
     rows = conn.execute(
-        "SELECT * FROM sessions WHERE user_id = ? ORDER BY updated_at DESC, id DESC", (user_id,)
+        "SELECT * FROM sessions s WHERE user_id = ?"
+        " AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id)"
+        " ORDER BY updated_at DESC, id DESC",
+        (user_id,),
     ).fetchall()
     return [Session(**dict(row)) for row in rows]
+
+
+def delete_session_if_empty(conn: sqlite3.Connection, session: Session) -> bool:
+    """Delete the session if it has no saved turn. Returns True if it was deleted."""
+    with conn:
+        cur = conn.execute(
+            "DELETE FROM sessions WHERE id = ?"
+            " AND NOT EXISTS (SELECT 1 FROM messages WHERE session_id = ?)"
+            " AND NOT EXISTS (SELECT 1 FROM usage WHERE session_id = ?)",
+            (session.id, session.id, session.id),
+        )
+    return cur.rowcount == 1
 
 
 def update_title(conn: sqlite3.Connection, session: Session, title: str) -> None:

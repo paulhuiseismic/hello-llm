@@ -98,12 +98,18 @@ messages but keeps running; see [Errors and interruptions](#errors-and-interrupt
 ```bash
 uv run chat                    # new session with the default persona (assistant)
 uv run chat --persona coder    # new session with another persona
+uv run chat -c                 # continue the most recent session (--continue)
 uv run chat --list             # list your sessions, most recent first, then exit
 uv run chat --resume 1a2b3c4d  # continue a session (full id or a unique prefix of 8+ characters)
 ```
 
-`--list` cannot be combined with the other two, and `--resume` cannot be combined with `--persona`
-(switch with `/switch` after resuming). Bad arguments, an unknown persona or session, invalid
+`--list` prints one session per line: the first 8 characters of its id (pass these to `--resume`),
+last activity, persona and title. Only sessions with at least one turn are kept: a session you
+leave without sending anything is deleted when you exit. `-c` picks the first session `--list`
+shows and exits with code 1 if there is none.
+
+`--list` cannot be combined with the other options, `-c` cannot be combined with `--resume`, and
+neither `-c` nor `--resume` can be combined with `--persona` (switch with `/switch` after resuming). Bad arguments, an unknown persona or session, invalid
 `chat.toml` or an unusable database exit with code 1, and missing API config with code 2 — always
 before any API call.
 

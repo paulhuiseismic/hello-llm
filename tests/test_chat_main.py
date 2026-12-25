@@ -72,6 +72,11 @@ def db(env):
     return store.connect(env.root / "data" / "chat.db")
 
 
+def session_rows(env):
+    """Every stored session, empty ones included (list_sessions hides those)."""
+    return db(env).execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+
+
 def only_session(env):
     conn = db(env)
     [session] = store.list_sessions(conn, store.local_user_id(conn))
@@ -82,7 +87,10 @@ def only_session(env):
 
 @pytest.mark.parametrize(
     "argv",
-    [["--list", "--persona", "coder"], ["--list", "--resume", "12345678"], ["--resume", "12345678", "--persona", "coder"], ["--bogus"]],
+    [
+        ["--list", "--persona", "coder"], ["--list", "--resume", "12345678"], ["--resume", "12345678", "--persona", "coder"],
+        ["--list", "-c"], ["-c", "--resume", "12345678"], ["-c", "--persona", "coder"], ["--bogus"],
+    ],
 )
 def test_argument_errors_exit_1_without_network(env, argv, capsys):
     assert run_exit(argv) == 1
@@ -100,7 +108,8 @@ def test_unknown_persona_exits_1_and_lists_available(env, name, capsys):
 
 
 def test_new_session_uses_default_persona_and_shows_id(env, capsys):
-    run([])
+    env.client.script += [reply("a")]
+    run([], "hi")
     _, session = only_session(env)
     assert session.persona == "assistant"
     err = capsys.readouterr().err
@@ -108,7 +117,8 @@ def test_new_session_uses_default_persona_and_shows_id(env, capsys):
 
 
 def test_new_session_with_persona(env):
-    run(["--persona", "coder"])
+    env.client.script += [reply("a")]
+    run(["--persona", "coder"], "hi")
     assert only_session(env)[1].persona == "coder"
 
 
@@ -165,6 +175,57 @@ def test_resume_shows_recent_turns_and_keeps_context(env, capsys):
     assert [m["content"] for m in env.client.calls[-1]["input"]] == ["q1", "a1", "q2", "a2", "q3"]
 
 
+@pytest.mark.parametrize("ending", ["/exit", KeyboardInterrupt(), EOFError()])
+def test_empty_session_is_deleted_on_exit(env, ending):
+    run([], ending)
+    assert session_rows(env) == 0
+
+
+def test_session_with_a_turn_is_kept_on_exit(env):
+    env.client.script += [reply("a")]
+    run([], "hi", "/exit")
+    assert session_rows(env) == 1
+
+
+def test_empty_session_deleted_even_when_loop_crashes(env, monkeypatch):
+    def boom(chat, text):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(chat_main, "_turn", boom)
+    with pytest.raises(RuntimeError):
+        run([], "hi")
+    assert session_rows(env) == 0
+
+
+@pytest.mark.parametrize("flag", ["-c", "--continue"])
+def test_continue_resumes_most_recent_session(env, flag, capsys):
+    env.client.script += [reply("a1"), reply("a2"), reply("a3")]
+    run([], "旧会话")
+    run([], "新会话")
+    capsys.readouterr()
+    run([flag], "q")
+    out, err = capsys.readouterr()
+    assert "已恢复会话「新会话」" in err and "你> 新会话\n助手> a2\n" in out
+    assert [m["content"] for m in env.client.calls[-1]["input"]] == ["新会话", "a2", "q"]
+    assert session_rows(env) == 2  # no new session was created
+
+
+def test_continue_skips_empty_sessions(env, capsys):
+    env.client.script += [reply("a1")]
+    run([], "有内容的会话")
+    conn = db(env)
+    store.create_session(conn, store.local_user_id(conn), "assistant")  # e.g. left behind by a crash
+    capsys.readouterr()
+    run(["-c"])
+    assert "已恢复会话「有内容的会话」" in capsys.readouterr().err
+
+
+def test_continue_without_sessions_exits_1(env, capsys):
+    assert run_exit(["-c"]) == 1
+    assert "暂无可以继续的会话" in capsys.readouterr().err
+    assert env.config_loaded == 0
+
+
 @pytest.mark.parametrize(("ident", "reason"), [("00000000", "不存在"), ("1234", "至少需要 8 位")])
 def test_resume_errors_exit_1(env, ident, reason, capsys):
     assert run_exit(["--resume", ident]) == 1
@@ -173,7 +234,8 @@ def test_resume_errors_exit_1(env, ident, reason, capsys):
 
 
 def test_resume_with_unavailable_persona_falls_back(env, capsys):
-    run(["--persona", "coder"])
+    env.client.script += [reply("a")]
+    run(["--persona", "coder"], "hi")
     (env.root / "personas" / "coder.toml").unlink()
     _, session = only_session(env)
     capsys.readouterr()
@@ -308,8 +370,7 @@ def test_unknown_command_is_local(env, capsys):
     err = capsys.readouterr().err
     assert "未知命令：/sudo" in err and "/help" in err
     assert env.client.calls == []
-    conn, session = only_session(env)
-    assert store.count_turns(conn, session.id) == 0
+    assert session_rows(env) == 0  # nothing was said, so the empty session is not kept
 
 
 def test_help_is_case_insensitive(env, capsys):
@@ -397,9 +458,10 @@ def test_stats_notes_unknown_cost(env, capsys):
 def test_stats_empty_and_commands_create_no_usage(env, capsys):
     run([], "/help", "/title x", "/switch", "/stats")
     assert "暂无用量记录" in capsys.readouterr().out
-    conn, _ = only_session(env)
+    conn = db(env)
     assert conn.execute("SELECT COUNT(*) FROM usage").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
+    assert session_rows(env) == 0  # /title alone does not keep a session
 
 
 def test_exit_command(env, capsys):

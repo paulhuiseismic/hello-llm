@@ -47,7 +47,7 @@ def test_second_connect_does_not_migrate_again(tmp_path):
     path = tmp_path / "chat.db"
     conn = store.connect(path)
     user = store.local_user_id(conn)
-    store.create_session(conn, user, "assistant")
+    save(conn, store.create_session(conn, user, "assistant"), 1)
     conn.close()
     conn = store.connect(path)  # would fail with "table users already exists" if re-run
     assert len(store.list_sessions(conn, store.local_user_id(conn))) == 1
@@ -125,10 +125,28 @@ def test_sessions_are_scoped_to_their_user(db, user):
 def test_list_orders_by_last_activity(db, user):
     a = store.create_session(db, user, "assistant")
     b = store.create_session(db, user, "assistant")
+    save(db, b, 1)
     db.execute("UPDATE sessions SET updated_at = '2026-01-01T00:00:00Z' WHERE id = ?", (b.id,))
     db.commit()
     save(db, a, 1)
     assert [s.id for s in store.list_sessions(db, user)] == [a.id, b.id]
+
+
+def test_list_skips_sessions_without_turns(db, user):
+    store.create_session(db, user, "assistant")
+    kept = store.create_session(db, user, "assistant")
+    save(db, kept, 1)
+    assert [s.id for s in store.list_sessions(db, user)] == [kept.id]
+
+
+def test_delete_session_if_empty(db, user):
+    empty = store.create_session(db, user, "assistant")
+    store.update_title(db, empty, "只改了标题")
+    used = store.create_session(db, user, "assistant")
+    save(db, used, 1)
+    assert store.delete_session_if_empty(db, empty) is True
+    assert store.delete_session_if_empty(db, used) is False
+    assert [row[0] for row in db.execute("SELECT id FROM sessions")] == [used.id]
 
 
 def test_updates_persist_and_touch_updated_at(db, user):
