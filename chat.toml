@@ -1,0 +1,17 @@
+# Settings for `uv run chat`. Every key is optional; the values below are the defaults.
+
+[context]
+window_turns = 3     # most recent turns always sent verbatim
+summary_batch = 3    # older turns are folded into the summary this many at a time
+
+[limits]
+max_message_chars = 32000   # longest user message accepted, in characters
+
+# Prices in US dollars per million tokens, keyed by the MODEL value in .env
+# (on Azure this is the deployment name). Without a price, cost is recorded as unknown.
+# cached_input is optional and defaults to input.
+#
+# [pricing."your-deployment-name"]
+# input = 2.0
+# cached_input = 0.5
+# output = 8.0

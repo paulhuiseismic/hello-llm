@@ -4,6 +4,7 @@ import random
 import sys
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 
 import openai
 
@@ -31,6 +32,16 @@ class _StreamEventError(Exception):
     """An `error` / `response.failed` event received inside the stream."""
 
 
+@dataclass(frozen=True)
+class Usage:
+    """Token usage of one completed response, as reported by the service."""
+
+    input_tokens: int
+    cached_tokens: int
+    output_tokens: int
+    response_id: str
+
+
 def make_client(config) -> openai.OpenAI:
     # SDK retries are disabled: retries are handled by stream_text.
     return openai.OpenAI(
@@ -43,15 +54,22 @@ def make_client(config) -> openai.OpenAI:
 
 def stream_text(
     system: str,
-    user: str,
+    user: str | list[dict],
     *,
     model: str,
     client,
     sleep: Callable[[float], None] = time.sleep,
+    on_usage: Callable[[Usage], None] | None = None,
 ) -> Iterator[str]:
-    """Yield text deltas. Retries only before the first delta has been yielded."""
+    """Yield text deltas. Retries only before the first delta has been yielded.
+
+    `user` is either one user message, or a list of {"role": "user"|"assistant",
+    "content": str} messages sent as-is. `on_usage` is called once, after the
+    response completed normally; it is not called for failed or incomplete responses.
+    """
     for attempt in range(MAX_RETRIES + 1):
         started = False
+        usage = None
         try:
             with client.responses.create(
                 model=model, instructions=system, input=user, stream=True
@@ -60,12 +78,16 @@ def stream_text(
                     if event.type == "response.output_text.delta":
                         started = True
                         yield event.delta
+                    elif event.type == "response.completed":
+                        usage = _usage(event)
                     elif event.type in ("error", "response.failed"):
                         raise _StreamEventError(_event_error_message(event))
                     elif event.type == "response.incomplete":
                         # Not retried: the same input would hit the same limit or filter.
                         # LLMError is not an API error, so the except below re-raises it.
                         raise LLMError(_incomplete_message(event), EXIT_INCOMPLETE)
+            if on_usage is not None and usage is not None:
+                on_usage(usage)
             return
         except Exception as e:
             reason, retryable = _classify(e)
@@ -121,6 +143,20 @@ def _event_error_message(event) -> str:
         return getattr(event, "message", None) or "未知错误"
     error = getattr(getattr(event, "response", None), "error", None)
     return getattr(error, "message", None) or "response.failed"
+
+
+def _usage(event) -> Usage | None:
+    response = getattr(event, "response", None)
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return None
+    details = getattr(usage, "input_tokens_details", None)
+    return Usage(
+        input_tokens=usage.input_tokens or 0,
+        cached_tokens=getattr(details, "cached_tokens", None) or 0,
+        output_tokens=usage.output_tokens or 0,
+        response_id=getattr(response, "id", None) or "",
+    )
 
 
 def _incomplete_message(event) -> str:

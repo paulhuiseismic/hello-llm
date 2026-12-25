@@ -12,6 +12,7 @@ dependencies = [
 [project.scripts]
 summarizer = "hello_llm.tasks.summarizer:main"
 translator = "hello_llm.tasks.translator:main"
+chat = "hello_llm.chat.main:main"
 
 [build-system]
 requires = ["uv_build>=0.11.19,<0.12"]

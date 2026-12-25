@@ -1,75 +1,14 @@
 from types import SimpleNamespace
 
-import httpx2  # ships with openai; used only to build fake responses
 import openai
 import pytest
 
+from fakes import CREATED, REQ, FakeClient, FakeSleep, completed, delta, rate_limited, status_error
 from hello_llm.config import Config
-from hello_llm.llm import LLMError, compute_delay, make_client, stream_text
-
-URL = "https://example.invalid/openai/v1/responses"
-REQ = httpx2.Request("POST", URL)
+from hello_llm.llm import LLMError, Usage, compute_delay, make_client, stream_text
 
 
 # ---------- helpers ----------
-
-def delta(text):
-    return SimpleNamespace(type="response.output_text.delta", delta=text)
-
-
-CREATED = SimpleNamespace(type="response.created")
-
-
-def status_error(cls, status, headers=None, message="boom"):
-    response = httpx2.Response(status, headers=headers or {}, request=REQ)
-    return cls(message, response=response, body=None)
-
-
-def rate_limited(headers=None):
-    return status_error(openai.RateLimitError, 429, headers)
-
-
-class FakeStream:
-    def __init__(self, items):
-        self.items = items
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-    def __iter__(self):
-        for item in self.items:
-            if isinstance(item, BaseException):
-                raise item
-            yield item
-
-
-class FakeClient:
-    """Each script entry is one attempt: an exception raised by create(), or a list of
-    events (exceptions inside the list are raised while iterating)."""
-
-    def __init__(self, *script):
-        self.script = list(script)
-        self.calls = []
-        self.responses = SimpleNamespace(create=self._create)
-
-    def _create(self, **kwargs):
-        self.calls.append(kwargs)
-        attempt = self.script.pop(0)
-        if isinstance(attempt, BaseException):
-            raise attempt
-        return FakeStream(attempt)
-
-
-class FakeSleep:
-    def __init__(self):
-        self.calls = []
-
-    def __call__(self, seconds):
-        self.calls.append(seconds)
-
 
 def run(client, sleep=None):
     sleep = sleep or FakeSleep()
@@ -254,3 +193,76 @@ def test_incomplete_before_any_output_is_not_retried():
     assert "输出不完整" in exc.value.message
     assert len(client.calls) == 1
     assert sleep.calls == []
+
+
+# ---------- multi-turn input ----------
+
+MESSAGES = [
+    {"role": "user", "content": "hi"},
+    {"role": "assistant", "content": "hello"},
+    {"role": "user", "content": "again"},
+]
+
+
+def test_message_list_is_sent_as_input_unchanged():
+    client = FakeClient([delta("ok")])
+    text = "".join(stream_text("sys", MESSAGES, model="m", client=client, sleep=FakeSleep()))
+    assert text == "ok"
+    assert client.calls[0]["input"] == MESSAGES
+    assert client.calls[0]["instructions"] == "sys"
+
+
+def test_message_list_is_retried_like_single_input():
+    client = FakeClient(rate_limited(), [delta("ok")])
+    sleep = FakeSleep()
+    text = "".join(stream_text("sys", MESSAGES, model="m", client=client, sleep=sleep))
+    assert text == "ok"
+    assert len(client.calls) == 2
+    assert client.calls[1]["input"] == MESSAGES
+    assert len(sleep.calls) == 1
+
+
+# ---------- usage ----------
+
+def collect(client, **kwargs):
+    seen = []
+    text = "".join(stream_text("sys", "user", model="m", client=client, sleep=FakeSleep(), on_usage=seen.append, **kwargs))
+    return text, seen
+
+
+def test_usage_reported_after_normal_completion():
+    client = FakeClient([delta("ok"), completed(1000, 500, 200, "resp_42")])
+    text, seen = collect(client)
+    assert text == "ok"
+    assert seen == [Usage(input_tokens=1000, cached_tokens=200, output_tokens=500, response_id="resp_42")]
+
+
+def test_missing_cached_tokens_reported_as_zero():
+    client = FakeClient([delta("ok"), completed(10, 5, with_details=False)])
+    _, seen = collect(client)
+    assert seen[0].cached_tokens == 0
+
+
+def test_usage_only_reported_for_the_successful_attempt():
+    client = FakeClient(rate_limited(), [delta("ok"), completed(7, 3, response_id="resp_ok")])
+    _, seen = collect(client)
+    assert [u.response_id for u in seen] == ["resp_ok"]
+
+
+def test_no_usage_for_incomplete_or_failed_responses():
+    seen = []
+    client = FakeClient([delta("part"), incomplete("max_output_tokens")])
+    with pytest.raises(LLMError):
+        for _ in stream_text("sys", "user", model="m", client=client, sleep=FakeSleep(), on_usage=seen.append):
+            pass
+    client = FakeClient(status_error(openai.AuthenticationError, 401))
+    with pytest.raises(LLMError):
+        for _ in stream_text("sys", "user", model="m", client=client, sleep=FakeSleep(), on_usage=seen.append):
+            pass
+    assert seen == []
+
+
+def test_without_callback_completed_usage_is_ignored():
+    client = FakeClient([delta("ok"), completed()])
+    text, _ = run(client)
+    assert text == "ok"
