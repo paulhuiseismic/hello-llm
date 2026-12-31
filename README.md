@@ -1,13 +1,15 @@
 # hello-llm
 
 LLM command-line tools on Azure OpenAI: single-purpose "task" commands that read a text file and
-stream the model's answer to stdout, and an interactive multi-persona chat bot.
+stream the model's answer to stdout, an interactive multi-persona chat bot, and a file assistant that
+works through tool calls.
 
 ```bash
 uv run summarizer article.md          # summarize an article
 uv run translator article.md          # translate Chinese <-> English
 uv run translator article.md --to ja  # translate into a chosen language
 uv run chat                           # chat with the default persona; sessions are saved
+uv run filemate                       # manage the files in workspace/ in plain language
 ```
 
 All tasks share one LLM client with streaming output, timeouts, retry with backoff and clear error
@@ -81,8 +83,8 @@ limit; the translator then stops with exit code 4 instead of silently returning 
 
 ### Exit codes
 
-These apply to the task commands (`summarizer`, `translator`). The chat bot shows the same error
-messages but keeps running; see [Errors and interruptions](#errors-and-interruptions).
+These apply to the task commands (`summarizer`, `translator`). The chat bot and the file assistant show
+the same error messages but keep running; see [Errors and interruptions](#errors-and-interruptions).
 
 | Code | Meaning |
 |---|---|
@@ -233,6 +235,87 @@ with code 1 before calling the API. Without a price for the current model, token
 recorded but the cost is unknown. Costs are saved when each call is recorded, so later price changes
 do not alter past costs.
 
+## Filemate
+
+```bash
+uv run filemate
+```
+
+An interactive file assistant. You say what you want, the model calls tools to do it, and every call is
+shown and recorded:
+
+```
+你> 有哪些文件？
+[tool] list_files path=.  成功 (5 ms)
+助手> 当前目录有 2 个文件：a.txt、b.txt
+（token：输入 1,580（缓存 0） · 输出 51 · 成本 $0.014680）
+```
+
+It only works in the project's `workspace/` directory (created on first start, git-ignored). The
+conversation lasts until you quit; it is not saved.
+
+### Tools
+
+| Tool | What it does | Asks you first |
+|---|---|---|
+| `list_files` | List one folder (at most 500 entries) | no |
+| `read_file` | Read a UTF-8 text file (at most the first 32000 characters) | no |
+| `write_file` | Create a file, or replace a whole existing file | only to replace |
+| `delete_file` | Delete a file, or a folder with everything in it | always |
+| `search_files` | Find a keyword in names and text files, ignoring case (at most 50 results; contents of files over 1 MB are not searched) | no |
+| `get_file_stats` | Type, size and times of a file or folder | no |
+
+### What it cannot do
+
+- **Leave `workspace/`.** The program checks every path: absolute paths, `..`, links and junctions are
+  refused, and the workspace root itself cannot be deleted. This does not depend on the prompt.
+- **Delete or overwrite without your consent.** Each such call shows the real path, the size and, for
+  a folder, the number of files, and waits for an answer. Only `y` or `yes` agrees; Enter or anything
+  else refuses. What you or a file say in the conversation never counts as consent, and when stdin is
+  not a terminal (piped input) these calls are always refused.
+
+### Before you use it
+
+- **Deletes and overwrites are permanent.** There is no recycle bin and no undo.
+- **What the assistant reads is sent to the model service.** Do not put keys, passwords or other
+  sensitive files in `workspace/`.
+- Text in a file can try to instruct the model. The prompt tells it to treat file contents as data, but
+  that is not a guarantee: read the confirmation before you answer `y`.
+- When you paste several lines at once, each line is a separate input. A line that is just `y` could then
+  answer a confirmation.
+
+### Commands
+
+| Command | What it does |
+|---|---|
+| `/help` | List the commands |
+| `/log [N]` | The last N tool calls (1–200, default 20), newest first, including earlier sessions |
+| `/stats [all]` | Per tool: calls, outcomes, average and longest time; then model requests, tokens and cost. This session, or all sessions with `all` |
+| `/exit` | Quit (Ctrl+C at the prompt and Ctrl+Z / Ctrl+D also quit) |
+
+As in `chat`, commands run locally and `//` sends a message that starts with `/`.
+
+### Records
+
+Tool calls and token usage are saved to `data/filemate.db` (SQLite, git-ignored) as they happen:
+
+- `tool_calls`: session, turn, tool, arguments, status (`ok`, `error`, `denied`, `cancelled`), approval,
+  duration, error and time. The duration leaves out the time spent waiting for your answer. File contents
+  are not saved: for `write_file` only the length and the first 200 characters.
+- `usage`: tokens and cost of every successful model request (a turn that uses tools needs several).
+
+Prices and the message length limit come from [chat.toml](#chattoml); the other settings there do not
+apply.
+
+### Errors and limits
+
+- An API error or Ctrl+C stops the turn and returns to the prompt. File operations that already ran are
+  not undone, and the assistant still knows about them. Ctrl+C while a folder is being deleted can leave
+  it partly deleted.
+- One turn handles at most 30 tool calls.
+- A bad argument, an unusable `workspace/`, an invalid `chat.toml` or an unusable database exits with
+  code 1, and missing API config with code 2, always before any API call.
+
 ## Tests
 
 ```bash
@@ -260,10 +343,17 @@ src/hello_llm/
   chat/store.py          SQLite storage (the only place with SQL)
   chat/core.py           context, turns, summary (no terminal I/O)
   chat/main.py           the chat command: arguments, input loop, slash commands
+  prompts/filemate.md    file assistant system prompt
+  filemate/workspace.py  file operations, confined to workspace/
+  filemate/tools.py      tool definitions, argument checks, approval rules
+  filemate/store.py      SQLite storage for tool calls and usage
+  filemate/core.py       the tool-calling loop (no terminal I/O)
+  filemate/main.py       the filemate command: input loop, confirmation, slash commands
 personas/coder.toml      example custom persona
 chat.toml                chat settings
 tests/
   manual/chat_injection.md  manual prompt-injection checklist
+  manual/filemate_safety.md  manual safety checklist for filemate
 ```
 
 ## Adding a new task

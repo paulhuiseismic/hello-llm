@@ -60,19 +60,27 @@ def stream_text(
     client,
     sleep: Callable[[float], None] = time.sleep,
     on_usage: Callable[[Usage], None] | None = None,
+    tools: list[dict] | None = None,
+    on_output: Callable[[list[dict]], None] | None = None,
 ) -> Iterator[str]:
     """Yield text deltas. Retries only before the first delta has been yielded.
 
-    `user` is either one user message, or a list of {"role": "user"|"assistant",
-    "content": str} messages sent as-is. `on_usage` is called once, after the
-    response completed normally; it is not called for failed or incomplete responses.
+    `user` is either one user message, or a list of input items sent as-is: messages
+    ({"role": "user"|"assistant", "content": str}), earlier output items, tool results.
+    `tools` are offered to the model but never run here. `on_usage` and `on_output` are
+    each called once, after the response completed normally, and never for a failed or
+    incomplete response; `on_output` gets every output item (tool calls included) as
+    dicts that can be sent back in the next request.
     """
+    # Only sent when given, so requests without tools stay exactly as they were.
+    extra = {} if tools is None else {"tools": tools}
     for attempt in range(MAX_RETRIES + 1):
         started = False
         usage = None
+        output = None
         try:
             with client.responses.create(
-                model=model, instructions=system, input=user, stream=True
+                model=model, instructions=system, input=user, stream=True, **extra
             ) as stream:
                 for event in stream:
                     if event.type == "response.output_text.delta":
@@ -80,6 +88,7 @@ def stream_text(
                         yield event.delta
                     elif event.type == "response.completed":
                         usage = _usage(event)
+                        output = event.response.output if on_output is not None else None
                     elif event.type in ("error", "response.failed"):
                         raise _StreamEventError(_event_error_message(event))
                     elif event.type == "response.incomplete":
@@ -88,6 +97,8 @@ def stream_text(
                         raise LLMError(_incomplete_message(event), EXIT_INCOMPLETE)
             if on_usage is not None and usage is not None:
                 on_usage(usage)
+            if on_output is not None and output is not None:
+                on_output([item.model_dump(exclude_none=True, by_alias=True) for item in output])
             return
         except Exception as e:
             reason, retryable = _classify(e)

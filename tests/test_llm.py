@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import openai
 import pytest
 
-from fakes import CREATED, REQ, FakeClient, FakeSleep, completed, delta, rate_limited, status_error
+from fakes import CREATED, REQ, FakeClient, FakeSleep, completed, delta, message, rate_limited, status_error, tool_call
 from hello_llm.config import Config
 from hello_llm.llm import LLMError, Usage, compute_delay, make_client, stream_text
 
@@ -266,3 +266,71 @@ def test_without_callback_completed_usage_is_ignored():
     client = FakeClient([delta("ok"), completed()])
     text, _ = run(client)
     assert text == "ok"
+
+
+# ---------- tool calls ----------
+
+TOOLS = [{"type": "function", "name": "list_files", "parameters": {}}]
+
+
+def run_with_tools(client):
+    """Returns (text pieces, list of on_output calls, error or None)."""
+    outputs, pieces = [], []
+    try:
+        for piece in stream_text(
+            "s", "u", model="m", client=client, sleep=FakeSleep(), tools=TOOLS, on_output=outputs.append
+        ):
+            pieces.append(piece)
+    except LLMError as e:
+        return pieces, outputs, e
+    return pieces, outputs, None
+
+
+def test_tool_calls_are_handed_over_in_order_after_completion():
+    calls = [tool_call("list_files", {"path": "."}, "c1"), tool_call("read_file", {"path": "a.txt"}, "c2")]
+    client = FakeClient([delta("先看看"), completed(output=[message("先看看"), *calls])])
+    pieces, outputs, error = run_with_tools(client)
+    assert error is None and pieces == ["先看看"]
+    assert client.calls[0]["tools"] == TOOLS
+    [items] = outputs
+    assert [i["type"] for i in items] == ["message", "function_call", "function_call"]
+    assert [(i["name"], i["arguments"], i["call_id"]) for i in items[1:]] == [
+        ("list_files", '{"path": "."}', "c1"), ("read_file", '{"path": "a.txt"}', "c2"),
+    ]
+
+
+def test_request_without_tools_has_no_tools_argument():
+    client = FakeClient([completed()])
+    list(stream_text("s", "u", model="m", client=client))
+    assert "tools" not in client.calls[0]
+
+
+def test_broken_tool_call_stream_is_retried_and_only_the_good_response_counts():
+    arguments_delta = SimpleNamespace(type="response.function_call_arguments.delta", delta='{"pa')
+    client = FakeClient(
+        [CREATED, arguments_delta, openai.APIConnectionError(request=REQ)],
+        [completed(output=[tool_call("list_files", {"path": "b"}, "c2")])],
+    )
+    _, outputs, error = run_with_tools(client)
+    assert error is None
+    assert [[i["call_id"] for i in items] for items in outputs] == [["c2"]]
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        openai.APIConnectionError(request=REQ),
+        SimpleNamespace(
+            type="response.incomplete",
+            response=SimpleNamespace(
+                incomplete_details=SimpleNamespace(reason="max_output_tokens"),
+                output=[tool_call("delete_file", {"path": "a"})],
+            ),
+        ),
+    ],
+    ids=["disconnect-after-text", "incomplete"],
+)
+def test_unfinished_response_hands_over_no_tool_calls(ending):
+    _, outputs, error = run_with_tools(FakeClient([delta("好"), ending]))
+    assert error.exit_code == 4
+    assert outputs == []
